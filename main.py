@@ -10,15 +10,19 @@ except (AttributeError, ValueError):
     pass
 
 
-def handle_turn(question: str) -> str:
-    reply = brain.ask(question)
+def handle_turn(question: str, history: list) -> str:
+    reply = brain.ask(question, history)
     print(f"Assistant: {reply}")
     speak.say(reply)
+    # Remember this exchange so the next turn has context.
+    history.append({"role": "user", "content": question})
+    history.append({"role": "assistant", "content": reply})
     return reply
 
 
 def main() -> None:
     print("Voice AI Agent — Phase 1 (type 'quit' to exit)")
+    history: list = []  # the conversation memory, one list for the whole session
     while True:
         try:
             question = input("You: ").strip()
@@ -31,7 +35,7 @@ def main() -> None:
         if not question:
             continue
         try:
-            handle_turn(question)
+            handle_turn(question, history)
         except Exception as e:  # keep the loop alive on any error
             print(f"[error] {e}")
 
