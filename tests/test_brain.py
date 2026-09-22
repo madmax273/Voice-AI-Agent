@@ -40,3 +40,18 @@ def test_ask_includes_history_in_request(monkeypatch):
     assert sent[0]["role"] == "system"
     assert sent[1:3] == history
     assert sent[-1] == {"role": "user", "content": "What is my name?"}
+
+
+def test_ask_injects_context_into_system_message(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    fake_client = MagicMock()
+    fake_client.chat.completions.create.return_value = _fake_groq_response("ok")
+    context = ["Refunds are allowed within 30 days.", "Shipping is free over $50."]
+    with patch("src.brain.Groq", return_value=fake_client):
+        brain.ask("What is the refund window?", context=context)
+
+    system_msg = fake_client.chat.completions.create.call_args.kwargs["messages"][0]
+    assert system_msg["role"] == "system"
+    # Both context snippets are present in the system prompt.
+    assert "Refunds are allowed within 30 days." in system_msg["content"]
+    assert "Shipping is free over $50." in system_msg["content"]

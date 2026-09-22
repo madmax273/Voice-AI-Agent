@@ -1,6 +1,6 @@
 import sys
 
-from src import brain, listen, speak
+from src import brain, knowledge, listen, speak
 
 # Windows terminals often default to a legacy encoding (cp1252) that can't
 # print characters the model may return. Force UTF-8 so printing never crashes.
@@ -10,8 +10,8 @@ except (AttributeError, ValueError):
     pass
 
 
-def handle_turn(question: str, history: list) -> str:
-    reply = brain.ask(question, history)
+def handle_turn(question: str, history: list, context: list | None = None) -> str:
+    reply = brain.ask(question, history, context)
     print(f"Assistant: {reply}")
     speak.say(reply)
     # Remember this exchange so the next turn has context.
@@ -21,7 +21,11 @@ def handle_turn(question: str, history: list) -> str:
 
 
 def main() -> None:
-    print("Voice AI Agent — Phase 2 (speak to it; say 'quit' to exit)")
+    print("Voice AI Agent — Phase 3 (speak to it; say 'quit' to exit)")
+    print("Loading knowledge base...")
+    kb = knowledge.build()  # load + embed everything in the knowledge/ folder
+    print(f"Knowledge base ready: {len(kb)} chunks indexed.")
+
     history: list = []  # the conversation memory, one list for the whole session
     while True:
         try:
@@ -38,7 +42,8 @@ def main() -> None:
             print("(Didn't catch that — try again.)")
             continue
         try:
-            handle_turn(question, history)
+            context = kb.search(question)  # retrieve relevant doc chunks
+            handle_turn(question, history, context)
         except Exception as e:  # keep the loop alive on any error
             print(f"[error] {e}")
 
