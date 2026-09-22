@@ -1,4 +1,13 @@
+import sys
+
 from src import brain, speak
+
+# Windows terminals often default to a legacy encoding (cp1252) that can't
+# print characters the model may return. Force UTF-8 so printing never crashes.
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except (AttributeError, ValueError):
+    pass
 
 
 def handle_turn(question: str) -> str:

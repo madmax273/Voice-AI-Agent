@@ -4,7 +4,9 @@ from groq import Groq
 
 load_dotenv()
 
-MODEL = "llama-3.3-70b-versatile"
+# Groq's free catalog changes over time. Swap this for any model from
+# `client.models.list()` — e.g. "qwen/qwen3.8-27b" or "openai/gpt-oss-120b".
+MODEL = "openai/gpt-oss-20b"
 
 
 def ask(question: str) -> str:
