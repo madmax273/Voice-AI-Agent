@@ -1,6 +1,6 @@
 from unittest.mock import patch, MagicMock
 import pytest
-from src import brain
+from src import brain, tools
 
 
 def _fake_groq_response(text):
@@ -55,3 +55,43 @@ def test_ask_injects_context_into_system_message(monkeypatch):
     # Both context snippets are present in the system prompt.
     assert "Refunds are allowed within 30 days." in system_msg["content"]
     assert "Shipping is free over $50." in system_msg["content"]
+
+
+def test_ask_with_toolset_runs_tool_then_answers(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+
+    # First LLM reply asks to call a tool; second gives the final answer.
+    tool_call = MagicMock()
+    tool_call.id = "call_1"
+    tool_call.function.name = "search_documents"
+    tool_call.function.arguments = '{"query": "refund"}'
+    first = MagicMock()
+    first.choices = [MagicMock(message=MagicMock(tool_calls=[tool_call], content=None))]
+    second = MagicMock()
+    second.choices = [MagicMock(message=MagicMock(tool_calls=None, content="Refunds are 30 days."))]
+    fake_client = MagicMock()
+    fake_client.chat.completions.create.side_effect = [first, second]
+
+    seen = {}
+
+    def fake_search(query):
+        seen["query"] = query
+        return "Refunds within 30 days."
+
+    toolset = tools.Toolset(
+        schemas=[{"type": "function", "function": {"name": "search_documents"}}],
+        dispatch={"search_documents": fake_search},
+    )
+
+    with patch("src.brain.Groq", return_value=fake_client):
+        result = brain.ask("what is the refund window?", toolset=toolset)
+
+    assert result == "Refunds are 30 days."
+    assert seen["query"] == "refund"  # the tool ran with the model's argument
+    # The tool's result was fed back to the model on the second call.
+    second_messages = fake_client.chat.completions.create.call_args_list[1].kwargs["messages"]
+    assert any(
+        isinstance(m, dict) and m.get("role") == "tool"
+        and "Refunds within 30 days." in m.get("content", "")
+        for m in second_messages
+    )

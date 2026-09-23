@@ -12,21 +12,26 @@ free and mostly local.
 
 ## What it does today
 
-A full spoken conversation loop, grounded in your own documents:
+A spoken, agentic conversation loop that decides its own actions:
 
 ```
                         knowledge/ (your docs) → indexed at startup
                                     │
-🎤 listen  →  🔎 retrieve  →  🧠 brain  →  🔊 speak
-   (mic → Whisper)  (RAG)        (LLM)    (text → voice)
-        ↑______________ memory ______________↓
+🎤 listen  →  🧠 brain ⇄ 🛠 tools  →  🔊 speak
+   (mic → Whisper)   (LLM decides)    (text → voice)
+        ↑____________ memory ____________↓
+
+   tools: search_documents (RAG), get_current_time
 ```
 
 1. **Listen** — records your microphone, transcribes it to text (Groq Whisper).
-2. **Retrieve (RAG)** — finds the most relevant snippets from your documents.
-3. **Brain** — sends the text + conversation + retrieved snippets to an LLM.
-4. **Speak** — turns the reply into natural speech and plays it.
-5. **Memory** — remembers earlier turns in the session, so follow-ups work.
+2. **Brain (agent)** — the LLM answers directly, or chooses to call a tool
+   (e.g. search your documents, get the time), sees the result, then answers.
+3. **Speak** — turns the reply into natural speech and plays it.
+4. **Memory** — remembers earlier turns in the session, so follow-ups work.
+
+The model decides *when* to search your docs — retrieval is a tool it calls on
+demand, not something forced on every question.
 
 ## The free stack
 
@@ -46,7 +51,8 @@ A full spoken conversation loop, grounded in your own documents:
 | `main.py` | The conversation loop; holds the memory list; wires the pieces together |
 | `src/listen.py` | Record mic audio → transcribe with Whisper → return text |
 | `src/knowledge.py` | Load + chunk + embed your documents; retrieve relevant snippets |
-| `src/brain.py` | Send question + history + retrieved context to the LLM → return reply |
+| `src/tools.py` | Tools the LLM can call: `search_documents`, `get_current_time` |
+| `src/brain.py` | Talk to the LLM; run the tool-calling loop until it answers |
 | `src/speak.py` | Turn text into speech and play it |
 | `knowledge/` | Drop your `.txt`, `.md`, `.pdf` files here for the agent to answer over |
 | `tests/` | Fast unit tests (network + mic are mocked, so they cost nothing) |
@@ -96,7 +102,10 @@ answers, and speaks back. Say **"quit"** (or "exit"/"goodbye") to stop.
   transcribed with Groq Whisper.
 - **Phase 3 — Documents (RAG).** Drop files in `knowledge/`; the agent retrieves
   the relevant snippets and answers grounded in them, saying "I don't know" when
-  the answer isn't there. ✅ *(current state)*
+  the answer isn't there.
+- **Phase 4 — Tools / function-calling.** The LLM now *decides* when to act: it
+  calls `search_documents` for doc questions, `get_current_time` for the clock,
+  or answers directly — a real agent, not a fixed pipeline. ✅ *(current state)*
 
 ### Real-world fixes we hit along the way (worth remembering)
 - Old `groq` library was incompatible with newer `httpx` → upgraded `groq`.
@@ -113,10 +122,8 @@ answers, and speaks back. Say **"quit"** (or "exit"/"goodbye") to stop.
 
 Learning goal: evolve this toward a production-ready agent, one phase at a time.
 
-- **Phase 4 — Tools / function-calling.** Let the agent *do* things (timers, web
-  search, calculations) by calling functions, not just talk.
-- **Phase 5 — Barge-in / interruption.** Let the user interrupt the agent while
-  it's speaking, for natural back-and-forth.
+- **Phase 5 — More tools + barge-in.** Add tools (web search, calculations) and
+  let the user interrupt the agent while it's speaking, for natural back-and-forth.
 - **Phase 6 — Evals.** Measure quality systematically (retrieval accuracy,
   answer correctness, latency) so improvements are provable, not guesses.
 - **Phase 7 — Production hardening.** Persistent memory, history trimming,

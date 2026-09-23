@@ -1,6 +1,9 @@
+import json
 import os
 from dotenv import load_dotenv
 from groq import Groq
+
+MAX_TOOL_ROUNDS = 5  # safety cap so tool-calling can't loop forever
 
 load_dotenv()
 
@@ -28,7 +31,37 @@ def _system_content(context: list | None) -> str:
     )
 
 
-def ask(question: str, history: list | None = None, context: list | None = None) -> str:
+def _run_tool_loop(client, messages, toolset) -> str:
+    """Let the model call tools until it produces a final answer."""
+    for _ in range(MAX_TOOL_ROUNDS):
+        response = client.chat.completions.create(
+            model=MODEL, messages=messages, tools=toolset.schemas, tool_choice="auto"
+        )
+        msg = response.choices[0].message
+        if not getattr(msg, "tool_calls", None):
+            return msg.content  # model answered directly — we're done
+
+        messages.append(msg)  # record the assistant's request to call tool(s)
+        for call in msg.tool_calls:
+            name = call.function.name
+            try:
+                args = json.loads(call.function.arguments or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            fn = toolset.dispatch.get(name)
+            result = fn(**args) if fn else f"Unknown tool: {name}"
+            messages.append(
+                {"role": "tool", "tool_call_id": call.id, "name": name, "content": str(result)}
+            )
+    return "Sorry, I couldn't complete that request."
+
+
+def ask(
+    question: str,
+    history: list | None = None,
+    context: list | None = None,
+    toolset=None,
+) -> str:
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
         raise RuntimeError(
@@ -42,5 +75,8 @@ def ask(question: str, history: list | None = None, context: list | None = None)
     messages.append({"role": "user", "content": question})
 
     client = Groq(api_key=api_key)
+    if toolset is not None:
+        return _run_tool_loop(client, messages, toolset)
+
     response = client.chat.completions.create(model=MODEL, messages=messages)
     return response.choices[0].message.content
