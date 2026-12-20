@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from dotenv import load_dotenv
 from groq import Groq
@@ -6,6 +7,7 @@ from groq import Groq
 MAX_TOOL_ROUNDS = 5  # safety cap so tool-calling can't loop forever
 
 load_dotenv()
+log = logging.getLogger("brain")
 
 # Groq's free catalog changes over time. Swap this for any model from
 # `client.models.list()` — e.g. "qwen/qwen3.8-27b" or "openai/gpt-oss-120b".
@@ -13,8 +15,11 @@ MODEL = "openai/gpt-oss-20b"
 
 
 SYSTEM_PROMPT = (
-    "You are a helpful, concise voice assistant. "
-    "Keep answers short and natural to hear aloud."
+    "You are Sentry, a helpful, concise AI voice assistant on a live phone-style call. "
+    "Keep answers short and natural to hear aloud. You can only do what your tools "
+    "allow: search the user's documents, get the time, search the web, and hang up "
+    "the call. Do not claim other abilities such as setting reminders. "
+    "When the user says goodbye or wants to end the call, use the hang_up tool."
 )
 
 
@@ -39,6 +44,7 @@ def _run_tool_loop(client, messages, toolset) -> str:
         )
         msg = response.choices[0].message
         if not getattr(msg, "tool_calls", None):
+            log.debug("Model answered directly (%d chars)", len(msg.content or ""))
             return msg.content  # model answered directly — we're done
 
         messages.append(msg)  # record the assistant's request to call tool(s)
@@ -48,8 +54,14 @@ def _run_tool_loop(client, messages, toolset) -> str:
                 args = json.loads(call.function.arguments or "{}")
             except json.JSONDecodeError:
                 args = {}
+            log.info("Tool call: %s(%s)", name, args)
             fn = toolset.dispatch.get(name)
-            result = fn(**args) if fn else f"Unknown tool: {name}"
+            try:
+                result = fn(**args) if fn else f"Unknown tool: {name}"
+            except Exception as e:  # report the failure to the model instead of crashing
+                log.exception("Tool %s failed", name)
+                result = f"Tool {name} failed: {e}"
+            log.debug("Tool result from %s: %s", name, str(result)[:300])
             messages.append(
                 {"role": "tool", "tool_call_id": call.id, "name": name, "content": str(result)}
             )
