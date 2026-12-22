@@ -11,7 +11,7 @@ def test_one_turn_calls_ask_then_say():
          patch("main.speak.say", return_value=True) as say:
         hung_up = main.handle_turn("A question", history, toolset)
     ask.assert_called_once_with("A question", history, toolset=toolset)
-    say.assert_called_once_with("A reply")
+    say.assert_called_once_with("A reply", device=None)
     assert hung_up is False
 
 
@@ -33,7 +33,7 @@ def test_turn_with_listener_marks_agent_speaking_and_passes_interrupt():
     listener.interrupted = threading.Event()
     seen = {}
 
-    def fake_say(text, interrupt=None):
+    def fake_say(text, interrupt=None, device=None, echo=None):
         seen["speaking"] = listener.agent_speaking.is_set()
         seen["interrupt"] = interrupt
         return True
@@ -59,7 +59,7 @@ def test_hang_up_ends_call_and_goodbye_is_not_interruptible():
         toolset.state["hung_up"] = True  # what the hang_up tool does
         return "Goodbye, have a great day!"
 
-    def fake_say(text, interrupt=None):
+    def fake_say(text, interrupt=None, device=None, echo=None):
         seen["interrupt"] = interrupt
         return True
 
@@ -100,3 +100,25 @@ def test_bad_log_mode_is_rejected(tmp_path):
     import pytest
     with pytest.raises(ValueError, match="LOG_MODE"):
         setup_logging(str(tmp_path), mode="loud")
+
+
+def test_speak_marks_end_of_reply_for_echo_guard():
+    listener = MagicMock()
+    listener.barge_in = True
+    listener.agent_speaking = threading.Event()
+    listener.interrupted = threading.Event()
+    with patch("main.speak.say", return_value=True):
+        main._speak("hello", listener)
+    listener.end_of_reply.assert_called_once()
+    assert listener.agent_speaking.is_set() is False
+
+
+def test_speaker_device_is_passed_to_say():
+    with patch("main.speak.say", return_value=True) as say:
+        main._speak("hello", None, speaker=5)
+    assert say.call_args.kwargs["device"] == 5
+
+
+def test_is_idle_after_timeout_only():
+    assert main.is_idle(last_activity=0.0, now=59.9, timeout=60) is False
+    assert main.is_idle(last_activity=0.0, now=60.0, timeout=60) is True

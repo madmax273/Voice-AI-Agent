@@ -103,6 +103,56 @@ def test_start_reports_a_clear_error_when_mic_cannot_open():
     listener = listen.Listener(device=None)
     with patch("src.listen.sd.InputStream", side_effect=sd.PortAudioError("device gone")), \
          patch("src.listen._mic_name", return_value="Headset"):
-        with pytest.raises(RuntimeError, match="Could not open the microphone"):
+        with pytest.raises(RuntimeError, match="Could not open any microphone"):
             listener.start()
     assert listener._stream is None
+
+
+def test_speech_right_after_reply_is_ignored_by_echo_guard():
+    listener = listen.Listener()
+    listener.end_of_reply()  # the agent just stopped talking
+    _feed(listener, [_block(loud=True)] * listen.START_BLOCKS)
+    assert listener.next_utterance(timeout=0) is None  # echo, not a new turn
+    assert listener._run == []
+
+
+def test_speech_after_echo_guard_is_heard():
+    listener = listen.Listener()
+    listener._cooldown_until = 0.0  # cooldown long finished
+    _feed(listener, [_block(loud=True)] * listen.START_BLOCKS)
+    assert listener._recording is True
+
+
+def test_start_falls_back_to_default_mic_when_chosen_one_is_missing():
+    import sounddevice as sd
+    listener = listen.Listener(device=2)
+    fake_stream = MagicMock()
+    with patch("src.listen.sd.InputStream", side_effect=[sd.PortAudioError("gone"), fake_stream]), \
+         patch("src.listen._mic_name", return_value="Windows default"):
+        listener.start()
+    assert listener.device is None
+    assert listener._stream is fake_stream
+
+
+def test_noise_transcripts_are_ignored_but_real_words_are_not():
+    assert listen.is_noise_transcript("you") is True
+    assert listen.is_noise_transcript("  Uh... ") is True
+    assert listen.is_noise_transcript("") is True
+    assert listen.is_noise_transcript("What time is it?") is False
+    assert listen.is_noise_transcript("goodbye") is False
+
+
+def test_quiet_room_gives_low_threshold_and_loud_room_raises_it():
+    quiet = listen.Listener()
+    quiet._calibrating = True
+    quiet._calibration = []
+    for _ in range(listen.CALIBRATION_BLOCKS):
+        quiet._on_audio(np.full((listen.BLOCK, 1), 0.0003, dtype="float32"), None, None, None)
+    assert quiet.speech_threshold == listen.MIN_SPEECH_THRESHOLD  # 0.0003 x 4 is below the floor, so the floor applies
+
+    noisy = listen.Listener()
+    noisy._calibrating = True
+    for _ in range(listen.CALIBRATION_BLOCKS):
+        noisy._on_audio(np.full((listen.BLOCK, 1), 0.02, dtype="float32"), None, None, None)
+    assert noisy.speech_threshold == listen.MAX_SPEECH_THRESHOLD  # capped, so quiet speech still counts
+    assert noisy.barge_threshold <= listen.MAX_BARGE_IN_THRESHOLD

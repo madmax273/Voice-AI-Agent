@@ -2,6 +2,7 @@ import threading
 from unittest.mock import patch, MagicMock
 
 import numpy as np
+import pytest
 from src import speak
 
 
@@ -22,7 +23,7 @@ def test_say_generates_plays_and_cleans_up(tmp_path):
         assert speak.say("Hello world") is True
 
     synth.assert_called_once()
-    play.assert_called_once_with(target, None)
+    play.assert_called_once_with(target, None, device=None, echo=None)
     # The temp file is cleaned up after playing.
     assert not (tmp_path / "out.mp3").exists()
 
@@ -51,3 +52,21 @@ def test_play_finishes_when_not_interrupted():
         assert speak.play("any.mp3", threading.Event()) is True
     sd.play.assert_called_once()
     sd.stop.assert_not_called()
+
+
+def test_play_uses_chosen_speaker():
+    fake_audio = np.zeros(2400, dtype="float32")
+    with patch("src.speak.sf.read", return_value=(fake_audio, 24000)), \
+         patch("src.speak.sd") as sd:
+        speak.play("any.mp3", threading.Event(), device=7)
+    assert sd.play.call_args.kwargs["device"] == 7
+
+
+def test_find_speaker_accepts_index_name_or_nothing():
+    fake_speakers = [(3, "Speakers (Realtek)"), (4, "Headset (OnePlus Nord Buds 3r)")]
+    with patch("src.speak.list_speakers", return_value=fake_speakers):
+        assert speak.find_speaker(None) is None
+        assert speak.find_speaker("4") == 4
+        assert speak.find_speaker("oneplus") == 4
+        with pytest.raises(RuntimeError, match="No speaker"):
+            speak.find_speaker("Nonexistent")
