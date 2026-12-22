@@ -20,6 +20,8 @@ import soundfile as sf
 from dotenv import load_dotenv
 from groq import Groq
 
+from src.echo import EchoCanceller
+
 load_dotenv()
 log = logging.getLogger("listen")
 
@@ -27,12 +29,21 @@ STT_MODEL = "whisper-large-v3"
 SAMPLE_RATE = 16000  # 16 kHz mono is what Whisper expects
 BLOCK = SAMPLE_RATE * 30 // 1000  # 30 ms of audio = 480 samples per callback
 
-# Loudness (RMS, audio scaled to -1..1) that counts as speech. Tune these if
-# the agent reacts to background noise (raise) or ignores you (lower).
-SPEECH_THRESHOLD = 0.02
-# While the agent talks, its own voice can leak into the mic, so require more.
-# Headphones avoid this almost entirely.
-BARGE_IN_THRESHOLD = 0.05
+# Loudness (RMS, audio scaled to -1..1). At startup we measure the room's
+# background noise for one second and set the thresholds from it, so the same
+# code works for a quiet headset mic and a laptop mic. These are the floors.
+MIN_SPEECH_THRESHOLD = 0.002  # laptop mics give quiet speech (about 0.003-0.008), so this floor must stay low
+MAX_SPEECH_THRESHOLD = 0.02  # never higher than this, even in a noisy room (quiet speech must still count)
+MIN_BARGE_IN_THRESHOLD = 0.03  # while the agent talks, its own voice can leak into the mic
+MAX_BARGE_IN_THRESHOLD = 0.04
+NOISE_MULTIPLIER = 4  # speech must be this many times louder than the room's noise (laptop speech is only 4-10x the noise)
+CALIBRATION_BLOCKS = 33  # about 1 second of audio
+# Whisper sometimes turns noise into these words. They aren't real requests.
+NOISE_TRANSCRIPTS = {"you", "uh", "um", "hmm", "mm", "ah", "oh"}
+
+# After the agent stops talking, its voice can still echo in the mic for a moment.
+# Ignore new speech starts for this long, so the echo can't start a fake turn.
+ECHO_TAIL_SECONDS = 0.6
 
 START_BLOCKS = 7  # ~210 ms of speech before we treat it as an utterance
 END_SILENCE_BLOCKS = 27  # ~800 ms of silence ends the utterance
@@ -80,9 +91,11 @@ def _mic_name(device) -> str:
 class Listener:
     """Owns the microphone. Call start(), then next_utterance() in a loop."""
 
-    def __init__(self, barge_in: bool = True, device=None):
+    def __init__(self, barge_in: bool = True, device=None, echo_cancel: bool = True):
         self.barge_in = barge_in
         self.device = device  # None = Windows default microphone
+        # Removes the agent's own voice from the mic (see src/echo.py). None = off.
+        self.canceller = EchoCanceller() if echo_cancel else None
         self.agent_speaking = threading.Event()  # main sets this while TTS plays
         self.interrupted = threading.Event()  # set when the user talks over the agent
         self._utterances: queue.Queue = queue.Queue()
@@ -92,27 +105,64 @@ class Listener:
         self._frames: list = []  # blocks of the utterance being recorded
         self._recording = False
         self._quiet = 0  # consecutive quiet blocks while recording
+        self._cooldown_until = 0.0  # no new speech starts before this time (echo guard)
+        self.speech_threshold = MIN_SPEECH_THRESHOLD
+        self.barge_threshold = MIN_BARGE_IN_THRESHOLD
+        self._calibrating = False
+        self._calibration: list = []
+
+    def _open(self, device) -> None:
+        self._stream = sd.InputStream(
+            device=device,
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="float32",
+            blocksize=BLOCK,
+            callback=self._on_audio,
+        )
+        self._stream.start()
 
     def start(self) -> None:
+        """Open the microphone, then measure the room's noise for one second.
+
+        If MIC_DEVICE is unavailable, falls back to the Windows default microphone.
+        """
+        self._calibration = []
+        self._calibrating = True
         try:
-            self._stream = sd.InputStream(
-                device=self.device,
-                samplerate=SAMPLE_RATE,
-                channels=1,
-                dtype="float32",
-                blocksize=BLOCK,
-                callback=self._on_audio,
+            self._open(self.device)
+        except sd.PortAudioError as chosen_error:
+            if self.device is None:
+                self._fail(chosen_error)
+            try:
+                label = _mic_name(self.device)
+            except Exception:
+                label = f"device {self.device}"
+            log.warning(
+                "Microphone %r is not available right now, so the Windows default "
+                "microphone is used instead. (Set MIC_DEVICE to change this.)", label,
             )
-            self._stream.start()
-        except sd.PortAudioError as e:
-            self._stream = None
-            raise RuntimeError(
-                f"Could not open the microphone ({e}). If you use Bluetooth earbuds, "
-                "check they are connected and their microphone is in use (in Windows "
-                "Sound settings the earbuds should show as an input device). Or set "
-                "MIC_DEVICE in .env to a working microphone: python main.py --list-mics"
-            ) from e
+            self.device = None
+            try:
+                self._open(None)
+            except sd.PortAudioError as default_error:
+                self._fail(default_error)
         log.info("Microphone: %s", _mic_name(self.device))
+        log.info("Calibrating: stay quiet for one second...")
+        deadline = time.monotonic() + 3
+        while self._calibrating and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if self._calibrating:  # the stream never delivered audio
+            log.warning("Calibration timed out; using the default thresholds")
+            self._calibrating = False
+
+    def _fail(self, error: Exception) -> None:
+        self._stream = None
+        raise RuntimeError(
+            f"Could not open any microphone ({error}). Check your microphone is "
+            "connected and enabled in Windows Sound settings, or run "
+            "python main.py --list-mics to see the options."
+        ) from error
 
     def stop(self) -> None:
         if self._stream is not None:
@@ -127,16 +177,35 @@ class Listener:
         except queue.Empty:
             return None
 
+    def end_of_reply(self) -> None:
+        """Call when the agent stops talking: starts the echo-guard cooldown."""
+        self._cooldown_until = time.monotonic() + ECHO_TAIL_SECONDS
+
     def _threshold(self) -> float:
-        return BARGE_IN_THRESHOLD if self.agent_speaking.is_set() else SPEECH_THRESHOLD
+        return self.barge_threshold if self.agent_speaking.is_set() else self.speech_threshold
 
     def _on_audio(self, indata, _frames, _time, _status) -> None:
         """Called by sounddevice ~33 times a second with one block of mic audio."""
         block = indata[:, 0].copy()
-        loud = float(np.sqrt(np.mean(block**2))) > self._threshold()
+        if self.canceller is not None:
+            block = self.canceller.process(block).astype(np.float32)
+        level = float(np.sqrt(np.mean(block**2)))
+
+        if self._calibrating:
+            self._calibration.append(level)
+            if len(self._calibration) >= CALIBRATION_BLOCKS:
+                floor = float(np.median(self._calibration))
+                self.speech_threshold = min(MAX_SPEECH_THRESHOLD, max(MIN_SPEECH_THRESHOLD, floor * NOISE_MULTIPLIER))
+                self.barge_threshold = min(MAX_BARGE_IN_THRESHOLD, max(MIN_BARGE_IN_THRESHOLD, self.speech_threshold * 2))
+                self._calibrating = False
+                log.info("Room noise %.4f: speech threshold %.4f, barge-in threshold %.4f",
+                         floor, self.speech_threshold, self.barge_threshold)
+            return  # don't treat calibration audio as speech
+
+        loud = level > self._threshold()
 
         if not self._recording:
-            if loud:
+            if loud and time.monotonic() >= self._cooldown_until:
                 self._run.append(block)
                 if len(self._run) >= START_BLOCKS:
                     # Speech confirmed: keep the blocks we already collected so
@@ -175,17 +244,29 @@ def check_mic(seconds: int = 8, device=None) -> None:
             windows.append(max(current))
             current.clear()
 
-    print(f"Microphone: {_mic_name(device)}")
-    print(f"Speak normally for {seconds} seconds (SPEECH_THRESHOLD = {SPEECH_THRESHOLD})...")
-    with sd.InputStream(device=device, samplerate=SAMPLE_RATE, channels=1, dtype="float32",
-                        blocksize=BLOCK, callback=callback):
-        time.sleep(seconds)
+    def record(dev):
+        with sd.InputStream(device=dev, samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+                            blocksize=BLOCK, callback=callback):
+            print(f"Microphone: {_mic_name(dev)}")
+            print(f"Speak normally for {seconds} seconds "
+                  f"(speech threshold starts at {MIN_SPEECH_THRESHOLD}; calibrated after 1 s)...")
+            time.sleep(seconds)
+
+    try:
+        record(device)
+    except sd.PortAudioError:
+        if device is None:
+            raise
+        print(f"MIC_DEVICE microphone is not available; testing the Windows default instead.")
+        windows.clear()
+        current.clear()
+        record(None)
     for i, level in enumerate(windows):
         bar = "#" * min(60, int(level * 1000))
         print(f"{i * 0.5:5.1f}s  loudness {level:.4f}  {bar}")
     loudest = max(windows) if windows else 0.0
     print(f"Loudest window: {loudest:.4f}. Speech is detected when it is above "
-          f"{SPEECH_THRESHOLD}; if your loudest is near that, lower SPEECH_THRESHOLD.")
+          f"{MIN_SPEECH_THRESHOLD} (the floor; the app measures room noise at startup).")
 
 
 def _transcribe(path: str) -> str:
@@ -215,3 +296,9 @@ def transcribe(audio: np.ndarray) -> str:
             os.remove(path)
         except OSError:
             pass
+
+
+def is_noise_transcript(text: str) -> bool:
+    """True for empty text or a lone filler word that Whisper produces from background noise."""
+    cleaned = text.lower().strip(" .!?,")
+    return cleaned == "" or cleaned in NOISE_TRANSCRIPTS
