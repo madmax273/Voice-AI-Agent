@@ -16,9 +16,9 @@ MODEL = "openai/gpt-oss-20b"
 
 SYSTEM_PROMPT = (
     "You are Sentry, a helpful, concise AI voice assistant on a live phone-style call. "
-    "Keep answers short and natural to hear aloud. You can only do what your tools "
-    "allow: search the user's documents, get the time, search the web, and hang up "
-    "the call. Do not claim other abilities such as setting reminders. "
+    "Keep every answer to two or three short sentences, natural to hear aloud. "
+    "You can only do what your tools allow: search the user's documents, get the time, "
+    "search the web, and hang up the call. Do not claim other abilities such as setting reminders. "
     "When the user says goodbye or wants to end the call, use the hang_up tool."
 )
 
@@ -36,12 +36,33 @@ def _system_content(context: list | None) -> str:
     )
 
 
+FALLBACK_REPLY = "Sorry, I had trouble with that. Could you say it again?"
+
+
+def _ask_model(client, messages, toolset):
+    """Call the model. Retry once if it writes a malformed tool call (Groq rejects those)."""
+    for attempt in range(2):
+        try:
+            return client.chat.completions.create(
+                model=MODEL, messages=messages, tools=toolset.schemas, tool_choice="auto"
+            )
+        except Exception as err:
+            if "tool_use_failed" not in str(err) or attempt == 1:
+                raise
+            log.warning("Model wrote a malformed tool call; retrying once")
+    return None  # not reached
+
+
 def _run_tool_loop(client, messages, toolset) -> str:
     """Let the model call tools until it produces a final answer."""
     for _ in range(MAX_TOOL_ROUNDS):
-        response = client.chat.completions.create(
-            model=MODEL, messages=messages, tools=toolset.schemas, tool_choice="auto"
-        )
+        try:
+            response = _ask_model(client, messages, toolset)
+        except Exception as err:
+            if "tool_use_failed" not in str(err):
+                raise
+            log.error("Model failed twice on a tool call: %s", err)
+            return FALLBACK_REPLY
         msg = response.choices[0].message
         if not getattr(msg, "tool_calls", None):
             log.debug("Model answered directly (%d chars)", len(msg.content or ""))

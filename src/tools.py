@@ -85,9 +85,10 @@ def build(kb) -> Toolset:
             "function": {
                 "name": "search_documents",
                 "description": (
-                    "Search the user's own documents/notes for facts. Use this "
-                    "whenever the question might be answered by the user's files, "
-                    "such as policies, notes, or project details."
+                    "Search the user's own uploaded documents/notes for facts about their "
+                    "files, policies, or project. Do NOT use this for questions about "
+                    "this device, the app, microphones, or general troubleshooting; "
+                    "answer those directly."
                 ),
                 "parameters": {
                     "type": "object",

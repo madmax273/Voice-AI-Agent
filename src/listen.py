@@ -34,7 +34,7 @@ BLOCK = SAMPLE_RATE * 30 // 1000  # 30 ms of audio = 480 samples per callback
 # code works for a quiet headset mic and a laptop mic. These are the floors.
 MIN_SPEECH_THRESHOLD = 0.002  # laptop mics give quiet speech (about 0.003-0.008), so this floor must stay low
 MAX_SPEECH_THRESHOLD = 0.02  # never higher than this, even in a noisy room (quiet speech must still count)
-MIN_BARGE_IN_THRESHOLD = 0.03  # while the agent talks, its own voice can leak into the mic
+MIN_BARGE_IN_THRESHOLD = 0.008  # while the agent talks, its own voice can leak into the mic (the echo canceller removes most of it)
 MAX_BARGE_IN_THRESHOLD = 0.04
 NOISE_MULTIPLIER = 4  # speech must be this many times louder than the room's noise (laptop speech is only 4-10x the noise)
 CALIBRATION_BLOCKS = 33  # about 1 second of audio

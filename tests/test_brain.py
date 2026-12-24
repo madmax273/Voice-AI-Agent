@@ -95,3 +95,39 @@ def test_ask_with_toolset_runs_tool_then_answers(monkeypatch):
         and "Refunds within 30 days." in m.get("content", "")
         for m in second_messages
     )
+
+
+def _malformed():
+    return Exception("Error code: 400 - tool_use_failed: attempted to call tool 'hang_up<|channel|>'")
+
+
+def test_malformed_tool_call_is_retried_once_then_succeeds():
+    client = MagicMock()
+    final = MagicMock()
+    final.choices = [MagicMock(message=MagicMock(tool_calls=None, content="It is noon."))]
+    client.chat.completions.create.side_effect = [_malformed(), final]
+    toolset = tools.Toolset(schemas=[], dispatch={})
+
+    answer = brain._run_tool_loop(client, [{"role": "user", "content": "time?"}], toolset)
+
+    assert answer == "It is noon."
+    assert client.chat.completions.create.call_count == 2
+
+
+def test_malformed_tool_call_twice_gives_spoken_fallback_not_a_crash():
+    client = MagicMock()
+    client.chat.completions.create.side_effect = [_malformed(), _malformed()]
+    toolset = tools.Toolset(schemas=[], dispatch={})
+
+    answer = brain._run_tool_loop(client, [{"role": "user", "content": "hi"}], toolset)
+
+    assert answer == brain.FALLBACK_REPLY
+
+
+def test_other_errors_still_raise():
+    client = MagicMock()
+    client.chat.completions.create.side_effect = RuntimeError("network down")
+    toolset = tools.Toolset(schemas=[], dispatch={})
+
+    with pytest.raises(RuntimeError, match="network down"):
+        brain._run_tool_loop(client, [{"role": "user", "content": "hi"}], toolset)
