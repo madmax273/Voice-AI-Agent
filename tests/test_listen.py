@@ -149,6 +149,7 @@ def test_quiet_room_gives_low_threshold_and_loud_room_raises_it():
     for _ in range(listen.CALIBRATION_BLOCKS):
         quiet._on_audio(np.full((listen.BLOCK, 1), 0.0003, dtype="float32"), None, None, None)
     assert quiet.speech_threshold == listen.MIN_SPEECH_THRESHOLD  # 0.0003 x 4 is below the floor, so the floor applies
+    assert quiet.barge_threshold == listen.MIN_BARGE_IN_THRESHOLD  # laptop speech (about 0.01) can now interrupt
 
     noisy = listen.Listener()
     noisy._calibrating = True
