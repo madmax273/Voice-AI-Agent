@@ -36,7 +36,7 @@ def get_current_time(**_ignored) -> str:
     return datetime.now().strftime("%A, %d %B %Y, %I:%M %p")
 
 
-def web_search(query: str) -> str:
+def web_search(query: str, **_ignored) -> str:
     """Search the web with Tavily and return titles, links and snippets."""
     api_key = os.getenv("TAVILY_API_KEY")
     if not api_key:

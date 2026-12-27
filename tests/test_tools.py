@@ -45,6 +45,17 @@ def test_web_search_formats_tavily_results(monkeypatch):
     assert "News A" in result and "https://a.example" in result and "Snippet A" in result
 
 
+def test_web_search_ignores_extra_arguments_from_the_model(monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    fake_resp = MagicMock()
+    fake_resp.json.return_value = {"results": []}
+    monkeypatch.setattr(tools.httpx, "post", MagicMock(return_value=fake_resp))
+
+    result = tools.web_search("latest news", top_k=5)  # top_k is not in our schema
+
+    assert "Tool web_search failed" not in result
+
+
 def test_web_search_without_key_says_so(monkeypatch):
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
     assert "not configured" in tools.web_search("anything")

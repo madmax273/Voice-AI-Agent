@@ -55,7 +55,8 @@ model call `hang_up`, which ends the session after the farewell.
 | File | Responsibility |
 |------|----------------|
 | `main.py` | The call: greeting, listen loop, barge-in, hang-up; wires the pieces together |
-| `src/listen.py` | The `Listener` (mic thread, voice-activity detection), `find_mic`, transcription |
+| `src/listen.py` | The `Listener` (mic thread, turn detection), `find_mic`, transcription |
+| `src/vad.py` | Silero VAD: a small neural network that says whether each 32 ms of audio is speech (ONNX model in `models/`) |
 | `src/speak.py` | Text → speech (edge-tts) and interruptible playback |
 | `src/brain.py` | Talk to the LLM; run the tool-calling loop until it answers |
 | `src/tools.py` | Tools the LLM can call: documents, time, web search, hang up |
@@ -95,6 +96,7 @@ others.
 | `IDLE_TIMEOUT_SECONDS` | number (default `60`) | If nobody speaks for this long, the agent says goodbye and hangs up. |
 | `ECHO_CANCEL` | `on` / `off` (default `on`) | Removes the agent's own voice from the mic so it can hear you over speakers. A learning version: headphones still work best. |
 | `BARGE_IN` | `on` / `off` | `on`: you can talk over the agent and it stops. `off`: it finishes each reply first. |
+| `VAD` | `silero` / `rms` (default `silero`) | How speech is detected. `silero` uses a neural network (ignores steady noise, copes with quiet mics). `rms` uses the old loudness threshold, for comparison. |
 | `LOG_MODE` | `debug` / `dev` / `serving` | `debug`: everything shows in the terminal. `dev` / `serving`: terminal shows only warnings and errors. The log file always records. |
 
 ## Run it

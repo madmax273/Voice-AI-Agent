@@ -26,6 +26,17 @@ def test_transcribe_returns_text(monkeypatch, tmp_path):
     assert result == "hello there"
 
 
+def test_transcribe_asks_whisper_for_english(monkeypatch, tmp_path):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    audio_file = tmp_path / "some.wav"
+    audio_file.write_bytes(b"fake-audio")
+    fake_client = MagicMock()
+    fake_client.audio.transcriptions.create.return_value = MagicMock(text="hi")
+    with patch("src.listen.Groq", return_value=fake_client):
+        listen._transcribe(str(audio_file))
+    assert fake_client.audio.transcriptions.create.call_args.kwargs["language"] == "en"
+
+
 def test_transcribe_without_key_raises(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="GROQ_API_KEY"):
@@ -33,13 +44,13 @@ def test_transcribe_without_key_raises(monkeypatch):
 
 
 def test_silence_produces_no_utterance():
-    listener = listen.Listener()
+    listener = listen.Listener(vad='rms')
     _feed(listener, [_block(loud=False)] * 100)
     assert listener.next_utterance(timeout=0) is None
 
 
 def test_speech_then_silence_produces_one_utterance():
-    listener = listen.Listener()
+    listener = listen.Listener(vad='rms')
     speech = [_block(loud=True)] * 20
     silence = [_block(loud=False)] * (listen.END_SILENCE_BLOCKS + 1)
     _feed(listener, speech + silence)
@@ -50,28 +61,28 @@ def test_speech_then_silence_produces_one_utterance():
 
 
 def test_short_blip_is_ignored():
-    listener = listen.Listener()
+    listener = listen.Listener(vad='rms')
     blip = [_block(loud=True)] * 2  # far below START_BLOCKS
     _feed(listener, blip + [_block(loud=False)] * (listen.END_SILENCE_BLOCKS + 1))
     assert listener.next_utterance(timeout=0) is None
 
 
 def test_speech_while_agent_talks_sets_interrupt():
-    listener = listen.Listener(barge_in=True)
+    listener = listen.Listener(vad='rms', barge_in=True)
     listener.agent_speaking.set()
     _feed(listener, [_block(loud=True)] * listen.START_BLOCKS)
     assert listener.interrupted.is_set()
 
 
 def test_no_interrupt_when_barge_in_disabled():
-    listener = listen.Listener(barge_in=False)
+    listener = listen.Listener(vad='rms', barge_in=False)
     listener.agent_speaking.set()
     _feed(listener, [_block(loud=True)] * listen.START_BLOCKS)
     assert not listener.interrupted.is_set()
 
 
 def test_no_interrupt_when_agent_is_quiet():
-    listener = listen.Listener(barge_in=True)
+    listener = listen.Listener(vad='rms', barge_in=True)
     _feed(listener, [_block(loud=True)] * listen.START_BLOCKS)
     assert not listener.interrupted.is_set()
 
@@ -100,7 +111,7 @@ def test_find_mic_accepts_index_name_or_nothing():
 
 def test_start_reports_a_clear_error_when_mic_cannot_open():
     import sounddevice as sd
-    listener = listen.Listener(device=None)
+    listener = listen.Listener(vad='rms', device=None)
     with patch("src.listen.sd.InputStream", side_effect=sd.PortAudioError("device gone")), \
          patch("src.listen._mic_name", return_value="Headset"):
         with pytest.raises(RuntimeError, match="Could not open any microphone"):
@@ -109,7 +120,7 @@ def test_start_reports_a_clear_error_when_mic_cannot_open():
 
 
 def test_speech_right_after_reply_is_ignored_by_echo_guard():
-    listener = listen.Listener()
+    listener = listen.Listener(vad='rms')
     listener.end_of_reply()  # the agent just stopped talking
     _feed(listener, [_block(loud=True)] * listen.START_BLOCKS)
     assert listener.next_utterance(timeout=0) is None  # echo, not a new turn
@@ -117,7 +128,7 @@ def test_speech_right_after_reply_is_ignored_by_echo_guard():
 
 
 def test_speech_after_echo_guard_is_heard():
-    listener = listen.Listener()
+    listener = listen.Listener(vad='rms')
     listener._cooldown_until = 0.0  # cooldown long finished
     _feed(listener, [_block(loud=True)] * listen.START_BLOCKS)
     assert listener._recording is True
@@ -125,7 +136,7 @@ def test_speech_after_echo_guard_is_heard():
 
 def test_start_falls_back_to_default_mic_when_chosen_one_is_missing():
     import sounddevice as sd
-    listener = listen.Listener(device=2)
+    listener = listen.Listener(vad='rms', device=2)
     fake_stream = MagicMock()
     with patch("src.listen.sd.InputStream", side_effect=[sd.PortAudioError("gone"), fake_stream]), \
          patch("src.listen._mic_name", return_value="Windows default"):
@@ -143,7 +154,7 @@ def test_noise_transcripts_are_ignored_but_real_words_are_not():
 
 
 def test_quiet_room_gives_low_threshold_and_loud_room_raises_it():
-    quiet = listen.Listener()
+    quiet = listen.Listener(vad='rms')
     quiet._calibrating = True
     quiet._calibration = []
     for _ in range(listen.CALIBRATION_BLOCKS):
@@ -151,9 +162,48 @@ def test_quiet_room_gives_low_threshold_and_loud_room_raises_it():
     assert quiet.speech_threshold == listen.MIN_SPEECH_THRESHOLD  # 0.0003 x 4 is below the floor, so the floor applies
     assert quiet.barge_threshold == listen.MIN_BARGE_IN_THRESHOLD  # laptop speech (about 0.01) can now interrupt
 
-    noisy = listen.Listener()
+    noisy = listen.Listener(vad='rms')
     noisy._calibrating = True
     for _ in range(listen.CALIBRATION_BLOCKS):
         noisy._on_audio(np.full((listen.BLOCK, 1), 0.02, dtype="float32"), None, None, None)
     assert noisy.speech_threshold == listen.MAX_SPEECH_THRESHOLD  # capped, so quiet speech still counts
     assert noisy.barge_threshold <= listen.MAX_BARGE_IN_THRESHOLD
+
+
+class _FakeDetector:
+    """Stands in for SileroVAD: always reports the same speech probability."""
+
+    def __init__(self, probability: float):
+        self.probability = probability
+
+    def push(self, block):
+        return [self.probability]
+
+
+def test_silero_decides_speech_even_when_quiet():
+    listener = listen.Listener(vad="silero")
+    listener.detector = _FakeDetector(0.9)  # confident speech, but very quiet audio
+    quiet = np.full((listen.BLOCK, 1), 0.001, dtype="float32")
+    _feed(listener, [quiet] * (listen.START_BLOCKS + 1))
+    assert listener._recording is True
+
+
+def test_silero_ignores_loud_noise_it_does_not_think_is_speech():
+    listener = listen.Listener(vad="silero")
+    listener.detector = _FakeDetector(0.1)  # not speech, even though it is loud
+    _feed(listener, [_block(loud=True)] * (listen.START_BLOCKS + 5))
+    assert listener._recording is False
+
+
+def test_silero_barge_in_still_needs_loudness_while_agent_talks():
+    listener = listen.Listener(vad="silero", barge_in=True)
+    listener.detector = _FakeDetector(0.9)
+    listener.agent_speaking.set()
+    quiet = np.full((listen.BLOCK, 1), 0.001, dtype="float32")  # below barge-in loudness
+    _feed(listener, [quiet] * (listen.START_BLOCKS + 1))
+    assert not listener.interrupted.is_set()
+
+
+def test_unknown_vad_mode_is_rejected():
+    with pytest.raises(ValueError, match="VAD must be"):
+        listen.Listener(vad="magic")
