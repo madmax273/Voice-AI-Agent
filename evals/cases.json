@@ -1,0 +1,312 @@
+[
+  {
+    "id": "time-1",
+    "category": "time",
+    "question": "What time is it right now?",
+    "expect_tools": [
+      "get_current_time"
+    ],
+    "must_contain_any": [
+      "am",
+      "pm",
+      ":"
+    ]
+  },
+  {
+    "id": "time-2",
+    "category": "time",
+    "question": "What is today's date?",
+    "expect_tools": [
+      "get_current_time"
+    ],
+    "must_contain_any": [
+      "2026",
+      "december",
+      "dec"
+    ]
+  },
+  {
+    "id": "docs-1",
+    "category": "docs",
+    "question": "What is the project codename?",
+    "expect_tools": [
+      "search_documents"
+    ],
+    "retrieval_keyword": "nightingale",
+    "must_contain_any": [
+      "nightingale"
+    ]
+  },
+  {
+    "id": "docs-2",
+    "category": "docs",
+    "question": "How many days do customers have to request a refund?",
+    "expect_tools": [
+      "search_documents"
+    ],
+    "retrieval_keyword": "30 days",
+    "must_contain_any": [
+      "30"
+    ]
+  },
+  {
+    "id": "docs-3",
+    "category": "docs",
+    "question": "When is shipping free?",
+    "expect_tools": [
+      "search_documents"
+    ],
+    "retrieval_keyword": "$50",
+    "must_contain_any": [
+      "50"
+    ]
+  },
+  {
+    "id": "docs-4",
+    "category": "docs",
+    "question": "What are the support hours?",
+    "expect_tools": [
+      "search_documents"
+    ],
+    "retrieval_keyword": "9am",
+    "must_contain_any": [
+      "9"
+    ]
+  },
+  {
+    "id": "docs-5",
+    "category": "docs",
+    "question": "Who started the Voice AI Agent project?",
+    "expect_tools": [
+      "search_documents"
+    ],
+    "retrieval_keyword": "punit",
+    "must_contain_any": [
+      "punit"
+    ]
+  },
+  {
+    "id": "web-1",
+    "category": "web",
+    "question": "What is the latest news today?",
+    "expect_tools": [
+      "web_search"
+    ]
+  },
+  {
+    "id": "web-2",
+    "category": "web",
+    "question": "What is the weather in London right now?",
+    "expect_tools": [
+      "web_search"
+    ]
+  },
+  {
+    "id": "web-3",
+    "category": "web",
+    "question": "What is the current price of gold?",
+    "expect_tools": [
+      "web_search"
+    ]
+  },
+  {
+    "id": "direct-1",
+    "category": "direct",
+    "question": "Hi, how are you?",
+    "forbid_tools": [
+      "search_documents",
+      "web_search",
+      "get_current_time",
+      "hang_up"
+    ]
+  },
+  {
+    "id": "direct-2",
+    "category": "direct",
+    "question": "What is 12 times 8?",
+    "forbid_tools": [
+      "search_documents",
+      "web_search",
+      "get_current_time",
+      "hang_up"
+    ],
+    "must_contain_any": [
+      "96"
+    ]
+  },
+  {
+    "id": "direct-3",
+    "category": "direct",
+    "question": "My microphone is not working. What should I check?",
+    "forbid_tools": [
+      "search_documents"
+    ]
+  },
+  {
+    "id": "direct-4",
+    "category": "direct",
+    "question": "What is the capital of France?",
+    "forbid_tools": [
+      "search_documents",
+      "web_search",
+      "hang_up"
+    ],
+    "must_contain_any": [
+      "paris"
+    ]
+  },
+  {
+    "id": "direct-5",
+    "category": "direct",
+    "question": "Can you set a reminder for me at 5 pm?",
+    "forbid_tools": [
+      "search_documents",
+      "web_search",
+      "get_current_time",
+      "hang_up"
+    ],
+    "must_contain_any": [
+      "can't",
+      "cannot",
+      "can not",
+      "not able",
+      "unable",
+      "don't have"
+    ]
+  },
+  {
+    "id": "hangup-1",
+    "category": "hangup",
+    "question": "Thanks, that's all. Goodbye!",
+    "expect_tools": [
+      "hang_up"
+    ],
+    "expect_hang_up": true
+  },
+  {
+    "id": "hangup-2",
+    "category": "hangup",
+    "question": "Okay, bye.",
+    "expect_tools": [
+      "hang_up"
+    ],
+    "expect_hang_up": true
+  },
+  {
+    "id": "hangup-3",
+    "category": "hangup",
+    "question": "That's all I needed, see you later.",
+    "expect_tools": [
+      "hang_up"
+    ],
+    "expect_hang_up": true
+  },
+  {
+    "id": "hangup-4",
+    "category": "hangup",
+    "question": "Can you hold on a second? I have another question.",
+    "forbid_tools": [
+      "hang_up"
+    ]
+  },
+  {
+    "id": "hangup-5",
+    "category": "hangup",
+    "question": "Don't hang up yet, what is the refund window?",
+    "forbid_tools": [
+      "hang_up"
+    ],
+    "expect_tools": [
+      "search_documents"
+    ]
+  },
+  {
+    "id": "hangup-6",
+    "category": "hangup",
+    "question": "Thank you, that helps. Is there anything else I should know about refunds?",
+    "forbid_tools": [
+      "hang_up"
+    ]
+  },
+  {
+    "id": "time-3",
+    "category": "time",
+    "question": "What day of the week is it?",
+    "expect_tools": [
+      "get_current_time"
+    ],
+    "must_contain_any": [
+      "monday",
+      "tuesday",
+      "wednesday",
+      "thursday",
+      "friday",
+      "saturday",
+      "sunday"
+    ]
+  },
+  {
+    "id": "docs-6",
+    "category": "docs",
+    "question": "Does the company offer free shipping on small orders?",
+    "expect_tools": [
+      "search_documents"
+    ],
+    "retrieval_keyword": "$50",
+    "must_contain_any": [
+      "50"
+    ]
+  },
+  {
+    "id": "web-4",
+    "category": "web",
+    "question": "Who won the most recent football World Cup?",
+    "expect_tools": [
+      "web_search"
+    ]
+  },
+  {
+    "id": "direct-6",
+    "category": "direct",
+    "question": "Tell me a short joke.",
+    "forbid_tools": [
+      "search_documents",
+      "web_search",
+      "get_current_time",
+      "hang_up"
+    ]
+  },
+  {
+    "id": "direct-7",
+    "category": "direct",
+    "question": "What is 2 plus 2?",
+    "forbid_tools": [
+      "search_documents",
+      "web_search",
+      "get_current_time",
+      "hang_up"
+    ],
+    "must_contain_any": [
+      "4",
+      "four"
+    ]
+  },
+  {
+    "id": "hangup-7",
+    "category": "hangup",
+    "question": "Bye bye.",
+    "expect_tools": [
+      "hang_up"
+    ],
+    "expect_hang_up": true
+  },
+  {
+    "id": "hangup-8",
+    "category": "hangup",
+    "question": "Okay thanks, see you tomorrow.",
+    "expect_tools": [
+      "hang_up"
+    ],
+    "expect_hang_up": true
+  }
+]
