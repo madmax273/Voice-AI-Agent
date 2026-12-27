@@ -43,14 +43,47 @@ def _speak(text: str, listener=None, interruptible: bool = True, speaker=None) -
         listener.end_of_reply()  # starts the echo-guard cooldown
 
 
+class _TurnInterrupt:
+    """Tells playback when the user has talked over the agent.
+
+    A goodbye can't be interrupted, so once hang_up has been called this says no.
+    """
+
+    def __init__(self, listener, toolset):
+        self.listener = listener
+        self.toolset = toolset
+
+    def is_set(self) -> bool:
+        if getattr(self.toolset, "state", {}).get("hung_up"):
+            return False
+        return self.listener.interrupted.is_set()
+
+
 def handle_turn(question: str, history: list, toolset=None, listener=None, speaker=None) -> bool:
-    """One exchange. Returns True if the call should end (the model used hang_up)."""
-    reply = brain.ask(question, history, toolset=toolset)
+    """One exchange. Speaks the reply while the model is still writing it.
+    Returns True if the call should end (the model used hang_up)."""
+    interrupt = None
+    if listener is not None:
+        listener.interrupted.clear()
+        listener.agent_speaking.set()  # tells the mic to listen for barge-in
+        if listener.barge_in:
+            interrupt = _TurnInterrupt(listener, toolset)
+    speech = speak.ReplySpeaker(device=speaker, interrupt=interrupt,
+                                echo=listener.canceller if listener is not None else None)
+    try:
+        reply = brain.ask(question, history, toolset=toolset, on_text=speech.feed)
+    except Exception:
+        speech.abort()
+        raise
+    finally:
+        spoken_fully = speech.finish() if not speech.cut else True
+        if listener is not None:
+            listener.agent_speaking.clear()
+            listener.end_of_reply()  # starts the echo-guard cooldown
     log.info("Assistant: %s", reply)
-    hung_up = bool(getattr(toolset, "state", {}).get("hung_up"))
-    # Goodbyes can't be interrupted, so the call ends cleanly.
-    if not _speak(reply, listener, interruptible=not hung_up, speaker=speaker):
+    if not spoken_fully:
         log.info("(reply was interrupted by the user)")
+    hung_up = bool(getattr(toolset, "state", {}).get("hung_up"))
     # Remember this exchange so the next turn has context.
     history.append({"role": "user", "content": question})
     history.append({"role": "assistant", "content": reply})
