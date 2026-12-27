@@ -4,21 +4,56 @@ import main
 from src import tools
 
 
-def test_one_turn_calls_ask_then_say():
-    history = []
+class FakeSpeech:
+    """Stands in for speak.ReplySpeaker: records the text it was given."""
+
+    created = []
+
+    def __init__(self, device=None, interrupt=None, echo=None):
+        self.device = device
+        self.interrupt = interrupt
+        self.echo = echo
+        self.spoken = []
+        self.cut = False
+        FakeSpeech.created.append(self)
+
+    def feed(self, text):
+        self.spoken.append(text)
+        return True
+
+    def finish(self):
+        return True
+
+    def abort(self):
+        self.cut = True
+
+
+def _ask_that_says(reply):
+    """A fake brain.ask that streams `reply` in two pieces, like the real model."""
+    def fake_ask(question, history=None, toolset=None, on_text=None):
+        if on_text is not None:
+            half = len(reply) // 2
+            on_text(reply[:half])
+            on_text(reply[half:])
+        return reply
+    return fake_ask
+
+
+def test_one_turn_streams_the_reply_to_speech():
+    FakeSpeech.created.clear()
     toolset = object()  # a stand-in; handle_turn just forwards it
-    with patch("main.brain.ask", return_value="A reply") as ask, \
-         patch("main.speak.say", return_value=True) as say:
-        hung_up = main.handle_turn("A question", history, toolset)
-    ask.assert_called_once_with("A question", history, toolset=toolset)
-    say.assert_called_once_with("A reply", device=None)
+    with patch("main.brain.ask", side_effect=_ask_that_says("A reply")) as ask, \
+         patch("main.speak.ReplySpeaker", FakeSpeech):
+        hung_up = main.handle_turn("A question", [], toolset)
+    assert ask.call_args.kwargs["toolset"] is toolset
+    assert "".join(FakeSpeech.created[-1].spoken) == "A reply"
     assert hung_up is False
 
 
 def test_turn_appends_question_and_reply_to_history():
     history = []
-    with patch("main.brain.ask", return_value="A reply"), \
-         patch("main.speak.say", return_value=True):
+    with patch("main.brain.ask", side_effect=_ask_that_says("A reply")), \
+         patch("main.speak.ReplySpeaker", FakeSpeech):
         main.handle_turn("A question", history)
     assert history == [
         {"role": "user", "content": "A question"},
@@ -29,21 +64,26 @@ def test_turn_appends_question_and_reply_to_history():
 def test_turn_with_listener_marks_agent_speaking_and_passes_interrupt():
     listener = MagicMock()
     listener.barge_in = True
+    listener.canceller = None
     listener.agent_speaking = threading.Event()
     listener.interrupted = threading.Event()
     seen = {}
 
-    def fake_say(text, interrupt=None, device=None, echo=None):
-        seen["speaking"] = listener.agent_speaking.is_set()
-        seen["interrupt"] = interrupt
-        return True
+    def fake_ask(question, history=None, toolset=None, on_text=None):
+        seen["speaking"] = listener.agent_speaking.is_set()  # mic knows the agent is talking
+        on_text("A reply")
+        return "A reply"
 
-    with patch("main.brain.ask", return_value="A reply"), \
-         patch("main.speak.say", side_effect=fake_say):
+    with patch("main.brain.ask", side_effect=fake_ask), \
+         patch("main.speak.ReplySpeaker", FakeSpeech):
         main.handle_turn("Q", [], None, listener)
 
-    assert seen["speaking"] is True  # mic knows the agent is talking
-    assert seen["interrupt"] is listener.interrupted  # user can cut it off
+    assert seen["speaking"] is True
+    interrupt = FakeSpeech.created[-1].interrupt
+    assert interrupt is not None
+    assert interrupt.is_set() is False
+    listener.interrupted.set()  # the user talks over the agent
+    assert interrupt.is_set() is True
     assert listener.agent_speaking.is_set() is False  # cleared afterwards
 
 
@@ -51,24 +91,22 @@ def test_hang_up_ends_call_and_goodbye_is_not_interruptible():
     toolset = tools.build(MagicMock())
     listener = MagicMock()
     listener.barge_in = True
+    listener.canceller = None
     listener.agent_speaking = threading.Event()
     listener.interrupted = threading.Event()
-    seen = {}
 
-    def fake_ask(question, history, toolset=None):
+    def fake_ask(question, history=None, toolset=None, on_text=None):
         toolset.state["hung_up"] = True  # what the hang_up tool does
+        on_text("Goodbye, have a great day!")
         return "Goodbye, have a great day!"
 
-    def fake_say(text, interrupt=None, device=None, echo=None):
-        seen["interrupt"] = interrupt
-        return True
-
     with patch("main.brain.ask", side_effect=fake_ask), \
-         patch("main.speak.say", side_effect=fake_say):
+         patch("main.speak.ReplySpeaker", FakeSpeech):
         hung_up = main.handle_turn("bye", [], toolset, listener)
 
     assert hung_up is True
-    assert seen["interrupt"] is None
+    listener.interrupted.set()
+    assert FakeSpeech.created[-1].interrupt.is_set() is False  # a goodbye can't be cut off
 
 
 def test_session_log_file_is_created(tmp_path):

@@ -1,12 +1,28 @@
+from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 import pytest
 from src import brain, tools
 
 
+def _text_chunk(text):
+    """One streamed piece of a text reply, shaped like the Groq/OpenAI stream."""
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text, tool_calls=None))])
+
+
 def _fake_groq_response(text):
-    resp = MagicMock()
-    resp.choices = [MagicMock(message=MagicMock(content=text))]
-    return resp
+    """A whole streamed reply that says `text`."""
+    return [_text_chunk(text)]
+
+
+def _tool_call_stream(name, arguments, call_id="call_1"):
+    """A streamed reply that asks to run one tool, split into two pieces like the real API."""
+    first = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=[
+        SimpleNamespace(index=0, id=call_id, function=SimpleNamespace(name=name, arguments=arguments[:5]))
+    ]))])
+    second = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=[
+        SimpleNamespace(index=0, id=None, function=SimpleNamespace(name=None, arguments=arguments[5:]))
+    ]))])
+    return [first, second]
 
 
 def test_ask_returns_model_reply(monkeypatch):
@@ -60,17 +76,12 @@ def test_ask_injects_context_into_system_message(monkeypatch):
 def test_ask_with_toolset_runs_tool_then_answers(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
 
-    # First LLM reply asks to call a tool; second gives the final answer.
-    tool_call = MagicMock()
-    tool_call.id = "call_1"
-    tool_call.function.name = "search_documents"
-    tool_call.function.arguments = '{"query": "refund"}'
-    first = MagicMock()
-    first.choices = [MagicMock(message=MagicMock(tool_calls=[tool_call], content=None))]
-    second = MagicMock()
-    second.choices = [MagicMock(message=MagicMock(tool_calls=None, content="Refunds are 30 days."))]
+    # First reply asks to call a tool; second gives the final answer.
     fake_client = MagicMock()
-    fake_client.chat.completions.create.side_effect = [first, second]
+    fake_client.chat.completions.create.side_effect = [
+        _tool_call_stream("search_documents", '{"query": "refund"}'),
+        _fake_groq_response("Refunds are 30 days."),
+    ]
 
     seen = {}
 
@@ -87,7 +98,7 @@ def test_ask_with_toolset_runs_tool_then_answers(monkeypatch):
         result = brain.ask("what is the refund window?", toolset=toolset)
 
     assert result == "Refunds are 30 days."
-    assert seen["query"] == "refund"  # the tool ran with the model's argument
+    assert seen["query"] == "refund"  # the tool ran with the model's argument, joined from pieces
     # The tool's result was fed back to the model on the second call.
     second_messages = fake_client.chat.completions.create.call_args_list[1].kwargs["messages"]
     assert any(
@@ -97,15 +108,40 @@ def test_ask_with_toolset_runs_tool_then_answers(monkeypatch):
     )
 
 
+def test_reply_is_passed_to_on_text_piece_by_piece(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    fake_client = MagicMock()
+    fake_client.chat.completions.create.return_value = [_text_chunk("Hello "), _text_chunk("there.")]
+    pieces = []
+    with patch("src.brain.Groq", return_value=fake_client):
+        result = brain.ask("Hi", on_text=lambda piece: pieces.append(piece))
+    assert pieces == ["Hello ", "there."]
+    assert result == "Hello there."
+
+
+def test_on_text_returning_false_stops_the_reply_early(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    fake_client = MagicMock()
+    fake_client.chat.completions.create.return_value = [_text_chunk("One. "), _text_chunk("Two. "), _text_chunk("Three.")]
+    pieces = []
+
+    def stop_after_first(piece):
+        pieces.append(piece)
+        return False  # the user talked over us
+
+    with patch("src.brain.Groq", return_value=fake_client):
+        result = brain.ask("Hi", on_text=stop_after_first)
+    assert pieces == ["One. "]
+    assert result == "One. "
+
+
 def _malformed():
     return Exception("Error code: 400 - tool_use_failed: attempted to call tool 'hang_up<|channel|>'")
 
 
 def test_malformed_tool_call_is_retried_once_then_succeeds():
     client = MagicMock()
-    final = MagicMock()
-    final.choices = [MagicMock(message=MagicMock(tool_calls=None, content="It is noon."))]
-    client.chat.completions.create.side_effect = [_malformed(), final]
+    client.chat.completions.create.side_effect = [_malformed(), _fake_groq_response("It is noon.")]
     toolset = tools.Toolset(schemas=[], dispatch={})
 
     answer = brain._run_tool_loop(client, [{"role": "user", "content": "time?"}], toolset)

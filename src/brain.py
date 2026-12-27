@@ -39,40 +39,77 @@ def _system_content(context: list | None) -> str:
 FALLBACK_REPLY = "Sorry, I had trouble with that. Could you say it again?"
 
 
-def _ask_model(client, messages, toolset):
-    """Call the model. Retry once if it writes a malformed tool call (Groq rejects those)."""
+def _read_stream(stream, on_text):
+    """Collect a streamed reply. Text is passed to on_text as it arrives.
+
+    Returns (text, tool_calls). Tool calls also arrive in pieces, so we join them
+    back together by their index. If on_text returns False, we stop reading.
+    """
+    text_parts: list[str] = []
+    calls: dict[int, dict] = {}
+    for chunk in stream:
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+        if delta.content:
+            text_parts.append(delta.content)
+            if on_text is not None and on_text(delta.content) is False:
+                break  # the caller has stopped listening, for example the user talked over us
+        for piece in (delta.tool_calls or []):
+            slot = calls.setdefault(piece.index, {"id": "", "name": "", "arguments": ""})
+            if piece.id:
+                slot["id"] = piece.id
+            if piece.function is not None:
+                if piece.function.name:
+                    slot["name"] = piece.function.name
+                if piece.function.arguments:
+                    slot["arguments"] += piece.function.arguments
+    return "".join(text_parts), [calls[i] for i in sorted(calls)]
+
+
+def _ask_round(client, messages, toolset, on_text):
+    """One model call, streamed. Retry once if the model writes a malformed tool call."""
+    kwargs = {"model": MODEL, "messages": messages, "stream": True}
+    if toolset is not None:
+        kwargs.update(tools=toolset.schemas, tool_choice="auto")
     for attempt in range(2):
         try:
-            return client.chat.completions.create(
-                model=MODEL, messages=messages, tools=toolset.schemas, tool_choice="auto"
-            )
+            return _read_stream(client.chat.completions.create(**kwargs), on_text)
         except Exception as err:
             if "tool_use_failed" not in str(err) or attempt == 1:
                 raise
             log.warning("Model wrote a malformed tool call; retrying once")
-    return None  # not reached
+    return "", []  # not reached
 
 
-def _run_tool_loop(client, messages, toolset) -> str:
+def _run_tool_loop(client, messages, toolset, on_text=None) -> str:
     """Let the model call tools until it produces a final answer."""
     for _ in range(MAX_TOOL_ROUNDS):
         try:
-            response = _ask_model(client, messages, toolset)
+            text, calls = _ask_round(client, messages, toolset, on_text)
         except Exception as err:
             if "tool_use_failed" not in str(err):
                 raise
             log.error("Model failed twice on a tool call: %s", err)
             return FALLBACK_REPLY
-        msg = response.choices[0].message
-        if not getattr(msg, "tool_calls", None):
-            log.debug("Model answered directly (%d chars)", len(msg.content or ""))
-            return msg.content  # model answered directly — we're done
+        if not calls:
+            log.debug("Model answered directly (%d chars)", len(text))
+            return text  # model answered directly, we're done
 
-        messages.append(msg)  # record the assistant's request to call tool(s)
-        for call in msg.tool_calls:
-            name = call.function.name
+        # Record the assistant's request to call tools, in the format the API expects.
+        messages.append({
+            "role": "assistant",
+            "content": text or None,
+            "tool_calls": [
+                {"id": c["id"], "type": "function",
+                 "function": {"name": c["name"], "arguments": c["arguments"]}}
+                for c in calls
+            ],
+        })
+        for call in calls:
+            name = call["name"]
             try:
-                args = json.loads(call.function.arguments or "{}")
+                args = json.loads(call["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = {}
             log.info("Tool call: %s(%s)", name, args)
@@ -84,7 +121,7 @@ def _run_tool_loop(client, messages, toolset) -> str:
                 result = f"Tool {name} failed: {e}"
             log.debug("Tool result from %s: %s", name, str(result)[:300])
             messages.append(
-                {"role": "tool", "tool_call_id": call.id, "name": name, "content": str(result)}
+                {"role": "tool", "tool_call_id": call["id"], "name": name, "content": str(result)}
             )
     return "Sorry, I couldn't complete that request."
 
@@ -94,7 +131,10 @@ def ask(
     history: list | None = None,
     context: list | None = None,
     toolset=None,
+    on_text=None,
 ) -> str:
+    """Answer one question. If on_text is given, it receives the reply piece by piece
+    (and should return False to stop early)."""
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
         raise RuntimeError(
@@ -109,7 +149,6 @@ def ask(
 
     client = Groq(api_key=api_key)
     if toolset is not None:
-        return _run_tool_loop(client, messages, toolset)
-
-    response = client.chat.completions.create(model=MODEL, messages=messages)
-    return response.choices[0].message.content
+        return _run_tool_loop(client, messages, toolset, on_text)
+    text, _ = _ask_round(client, messages, None, on_text)
+    return text

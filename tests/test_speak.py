@@ -70,3 +70,77 @@ def test_find_speaker_accepts_index_name_or_nothing():
         assert speak.find_speaker("oneplus") == 4
         with pytest.raises(RuntimeError, match="No speaker"):
             speak.find_speaker("Nonexistent")
+
+
+def test_split_sentences_cuts_on_full_stops_and_keeps_numbers_whole():
+    sentences, rest = speak.split_sentences("It costs $5.00 today. Shipping is free over $50. Done")
+    assert sentences == ["It costs $5.00 today.", "Shipping is free over $50."]
+    assert rest == " Done"
+
+
+def test_split_sentences_handles_quotes_and_line_breaks():
+    sentences, rest = speak.split_sentences('He said "Yes." Next line\nAnd more')
+    assert sentences == ['He said "Yes."', "Next line"]
+    assert rest == "And more"
+
+
+def _fake_pipeline(monkeypatch, play_results=None):
+    """Replace synthesis and playback so the reply pipeline runs without audio or network."""
+    synthesized, played = [], []
+
+    def fake_synthesize(text, path):
+        synthesized.append(text)
+
+    results = list(play_results or [])
+
+    def fake_play(path, interrupt=None, device=None, echo=None):
+        played.append(path)
+        return results.pop(0) if results else True
+
+    monkeypatch.setattr(speak, "_synthesize", fake_synthesize)
+    monkeypatch.setattr(speak, "play", fake_play)
+    return synthesized, played
+
+
+def test_reply_speaker_speaks_each_sentence_in_order(monkeypatch):
+    synthesized, played = _fake_pipeline(monkeypatch)
+    reply = speak.ReplySpeaker()
+    assert reply.feed("Hello there. How ") is True
+    assert reply.feed("are you? Fine") is True
+    assert reply.finish() is True
+    assert synthesized == ["Hello there.", "How are you?", "Fine"]
+    assert len(played) == 3
+
+
+def test_reply_speaker_stops_when_the_user_talks_over_it(monkeypatch):
+    synthesized, played = _fake_pipeline(monkeypatch, play_results=[False])
+    reply = speak.ReplySpeaker()
+    reply.feed("First sentence. Second sentence. ")
+    assert reply.finish() is False  # cut off after the first sentence
+    assert reply.cut is True
+    assert reply.feed("More text.") is False  # nothing more is accepted
+    assert len(played) == 1
+
+
+def test_reply_speaker_skips_a_sentence_that_fails_to_synthesize(monkeypatch):
+    synthesized, played = _fake_pipeline(monkeypatch)
+    real_fake = speak._synthesize
+
+    def flaky(text, path):
+        if text.startswith("Bad"):
+            raise RuntimeError("network hiccup")
+        real_fake(text, path)
+
+    monkeypatch.setattr(speak, "_synthesize", flaky)
+    reply = speak.ReplySpeaker()
+    reply.feed("Bad one. Good one. ")
+    assert reply.finish() is True
+    assert synthesized == ["Good one."]
+    assert len(played) == 1
+
+
+def test_reply_speaker_plays_nothing_when_the_reply_is_empty(monkeypatch):
+    synthesized, played = _fake_pipeline(monkeypatch)
+    reply = speak.ReplySpeaker()
+    assert reply.finish() is True
+    assert synthesized == [] and played == []
