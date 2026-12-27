@@ -85,9 +85,12 @@ def main() -> None:
 
     barge_in = os.getenv("BARGE_IN", "on").lower() != "off"
     echo_cancel = os.getenv("ECHO_CANCEL", "on").lower() != "off"
-    log.info("Settings: barge_in=%s, echo_cancel=%s, mic=%s, speaker=%s", barge_in, echo_cancel,
-             os.getenv("MIC_DEVICE") or "default", os.getenv("SPEAKER_DEVICE") or "default")
-    listener = listen.Listener(barge_in=barge_in, device=device, echo_cancel=echo_cancel)
+    vad = os.getenv("VAD", "silero").lower()  # "silero" (neural) or "rms" (loudness)
+    log.info("Settings: barge_in=%s, echo_cancel=%s, vad=%s, mic=%s, speaker=%s", barge_in,
+             echo_cancel, vad, os.getenv("MIC_DEVICE") or "default",
+             os.getenv("SPEAKER_DEVICE") or "default")
+    listener = listen.Listener(barge_in=barge_in, device=device, echo_cancel=echo_cancel,
+                               vad=vad)
     history: list = []  # the conversation memory, one list for the whole call
     end_reason = "unknown"
 

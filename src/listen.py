@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from groq import Groq
 
 from src.echo import EchoCanceller
+from src.vad import SPEECH_PROBABILITY, SileroVAD
 
 load_dotenv()
 log = logging.getLogger("listen")
@@ -91,11 +92,17 @@ def _mic_name(device) -> str:
 class Listener:
     """Owns the microphone. Call start(), then next_utterance() in a loop."""
 
-    def __init__(self, barge_in: bool = True, device=None, echo_cancel: bool = True):
+    def __init__(self, barge_in: bool = True, device=None, echo_cancel: bool = True,
+                 vad: str = "silero"):
         self.barge_in = barge_in
         self.device = device  # None = Windows default microphone
         # Removes the agent's own voice from the mic (see src/echo.py). None = off.
         self.canceller = EchoCanceller() if echo_cancel else None
+        # "silero" = neural speech detector (src/vad.py); "rms" = the old loudness check.
+        if vad not in ("silero", "rms"):
+            raise ValueError(f"VAD must be 'silero' or 'rms', not {vad!r}")
+        self.detector = SileroVAD() if vad == "silero" else None
+        self._speech_probability = 0.0  # latest answer from the detector
         self.agent_speaking = threading.Event()  # main sets this while TTS plays
         self.interrupted = threading.Event()  # set when the user talks over the agent
         self._utterances: queue.Queue = queue.Queue()
@@ -190,6 +197,11 @@ class Listener:
         if self.canceller is not None:
             block = self.canceller.process(block).astype(np.float32)
         level = float(np.sqrt(np.mean(block**2)))
+        if self.detector is not None:
+            # Feed every block, even during calibration, so the model stays warmed up.
+            probabilities = self.detector.push(block)
+            if probabilities:
+                self._speech_probability = max(probabilities)
 
         if self._calibrating:
             self._calibration.append(level)
@@ -202,7 +214,13 @@ class Listener:
                          floor, self.speech_threshold, self.barge_threshold)
             return  # don't treat calibration audio as speech
 
-        loud = level > self._threshold()
+        if self.detector is not None:
+            loud = self._speech_probability > SPEECH_PROBABILITY
+            if self.agent_speaking.is_set():
+                # Echo guard: while the agent talks, also require the barge-in loudness.
+                loud = loud and level > self.barge_threshold
+        else:
+            loud = level > self._threshold()
 
         if not self._recording:
             if loud and time.monotonic() >= self._cooldown_until:
@@ -278,7 +296,7 @@ def _transcribe(path: str) -> str:
         )
     client = Groq(api_key=api_key)
     with open(path, "rb") as f:
-        result = client.audio.transcriptions.create(model=STT_MODEL, file=f)
+        result = client.audio.transcriptions.create(model=STT_MODEL, file=f, language="en")
     return result.text
 
 
